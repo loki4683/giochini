@@ -103,7 +103,7 @@ canvas{position:absolute;inset:0;width:100%;height:100%;display:block}
     <div class="chips" id="chMus"></div>
     <div class="lab">Colore del tratto</div>
     <div class="chips" id="chCol"></div>
-    <button class="big" id="openSheet">Suoni veri degli animali</button>
+    <button class="big" id="openSheet">Suoni veri e musiche tue</button>
   </div>
   <p class="note">Per tornare qui da un gioco tieni premuta la casetta in alto a sinistra per 2 secondi. Sulla lavagnetta la musica suona solo mentre si disegna; il cursore giallo cancella.</p>
 </section>
@@ -122,6 +122,10 @@ canvas{position:absolute;inset:0;width:100%;height:100%;display:block}
     <h2>Suoni veri</h2>
     <p>Per ogni animale puoi caricare un file audio: un verso registrato da te col telefono (in fattoria è un'avventura) o scaricato da siti di suoni gratuiti. Restano salvati su questo telefono e funzionano offline. Se non carichi niente, si usa il suono sintetico.</p>
     <div id="rows"></div>
+    <h2 style="margin-top:20px">Musiche tue</h2>
+    <p>Carica le musiche originali (mp3 o altri file audio). Compaiono tra le scelte della lavagnetta e suonano solo mentre la bimba disegna, riprendendo da dove si erano fermate.</p>
+    <label class="big" style="display:grid;place-items:center;cursor:pointer">Aggiungi musica<input type="file" accept="audio/*" id="addMus" hidden></label>
+    <div id="musRows"></div>
     <p id="dbWarn" hidden>Il salvataggio non è disponibile qui: i suoni caricati valgono finché la pagina resta aperta.</p>
     <button class="big" id="closeSheet" style="width:100%;margin-top:12px">Fatto</button>
   </div>
@@ -321,13 +325,22 @@ const DRUM={
   s:t=>{noise({t,dur:.14,vol:.45,bp:1800,q:.7,att:.002});tone({type:'triangle',f0:200,t,dur:.08,vol:.2,att:.002})},
   h:t=>noise({t,dur:.04,vol:.16,hp:7000,att:.002})
 };
-let songI=Math.max(0,SONGS.findIndex(s=>s.id===store.get('mus','vivaldi'))),step=0,nextT=0,playing=false,lastDraw=0;
+let curMus=store.get('mus','vivaldi'),songI=Math.max(0,SONGS.findIndex(s=>s.id===curMus)),step=0,nextT=0,playing=false,lastDraw=0,previewUntil=0;
+const myMus=[],player=new Audio();player.loop=true;
+const isMine=()=>curMus.startsWith('u');
+const esc=t=>String(t).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 function playStep(i,t){
   const s=SONGS[songI],sd=60/s.bpm/4;
   for(const tr of s.tracks){const e=tr.ev[i%tr.len];if(e)INST[tr.inst](e.f,t,e.d*sd)}
   if(s.dr)for(const k in s.dr)if(s.dr[k][i%16]==='x')DRUM[k](t);
 }
 setInterval(()=>{
+  if(isMine()){
+    const want=(mode==='pittura'&&(fingers.size>0||performance.now()-lastDraw<250))||performance.now()<previewUntil;
+    if(want&&player.paused&&player.src)player.play().catch(()=>{});
+    else if(!want&&!player.paused)player.pause();
+    return;
+  }
   if(mode!=='pittura'||!ac)return;
   const active=fingers.size>0||performance.now()-lastDraw<250;
   if(!active){playing=false;return}
@@ -343,6 +356,7 @@ const pt=e=>({x:e.clientX-bRect.left,y:e.clientY-bRect.top});
 function ink(h){return colMode==='grigio'?'#39404d':`hsl(${h},90%,52%)`}
 cvP.addEventListener('pointerdown',e=>{
   A();if(!bRect)fit();
+  if(isMine()&&player.src&&player.paused)player.play().catch(()=>{});
   hueBase=(hueBase+47)%360;const p=pt(e);
   fingers.set(e.pointerId,{...p,hue:hueBase});lastDraw=performance.now();
   xP.fillStyle=ink(hueBase);xP.beginPath();xP.arc(p.x,p.y,8,0,6.283);xP.fill();
@@ -407,11 +421,18 @@ const ANIMALS=[
 
 /* suoni veri caricati dal genitore (IndexedDB, restano sul telefono) */
 const raw={},real={};let dbOk=true;
-function db(){return new Promise((res,rej)=>{try{const r=indexedDB.open('giochini',1);r.onupgradeneeded=()=>r.result.createObjectStore('suoni');r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error)}catch(e){rej(e)}})}
-async function dbPut(k,v){const d=await db();return new Promise((res,rej)=>{const tx=d.transaction('suoni','readwrite');v==null?tx.objectStore('suoni').delete(k):tx.objectStore('suoni').put(v,k);tx.oncomplete=res;tx.onerror=()=>rej(tx.error)})}
-async function dbLoad(){
+function db(){return new Promise((res,rej)=>{try{const r=indexedDB.open('giochini',2);r.onupgradeneeded=()=>{const d=r.result;for(const st of ['suoni','musiche'])if(!d.objectStoreNames.contains(st))d.createObjectStore(st)};r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error)}catch(e){rej(e)}})}
+async function dbPut(k,v,st='suoni'){const d=await db();return new Promise((res,rej)=>{const tx=d.transaction(st,'readwrite');v==null?tx.objectStore(st).delete(k):tx.objectStore(st).put(v,k);tx.oncomplete=res;tx.onerror=()=>rej(tx.error)})}
+async function dbAll(st){
   const d=await db();
-  return new Promise(res=>{const tx=d.transaction('suoni'),c=tx.objectStore('suoni').openCursor();c.onsuccess=()=>{const cur=c.result;if(cur){raw[cur.key]=cur.value;cur.continue()}else res()};c.onerror=()=>res()});
+  return new Promise(res=>{const out=[],tx=d.transaction(st),c=tx.objectStore(st).openCursor();c.onsuccess=()=>{const cur=c.result;if(cur){out.push([cur.key,cur.value]);cur.continue()}else res(out)};c.onerror=()=>res(out)});
+}
+async function dbLoad(){
+  for(const [k,v] of await dbAll('suoni'))raw[k]=v;
+  for(const [k,v] of await dbAll('musiche'))myMus.push({id:k,...v});
+  myMus.sort((a,b)=>a.id<b.id?-1:1);
+  if(isMine())loadSrc(curMus);
+  renderMus();
 }
 function decode(n){
   if(!ac||!raw[n])return Promise.resolve();
@@ -441,9 +462,47 @@ function chips(el,items,cur,onPick){
   el.addEventListener('click',e=>{const b=e.target.closest('.chip');if(!b)return;onPick(b.dataset.v);draw()});
   draw();
 }
-chips($('#chMus'),SONGS.map(s=>[s.id,s.name]),()=>SONGS[songI].id,v=>{
-  songI=SONGS.findIndex(s=>s.id===v);step=0;store.set('mus',v);
+function loadSrc(id){
+  const m=myMus.find(x=>x.id===id);if(!m)return false;
+  if(player.dataset.id!==id){
+    if(player.src)URL.revokeObjectURL(player.src);
+    player.src=URL.createObjectURL(new Blob([m.buf],{type:m.type||'audio/mpeg'}));player.dataset.id=id;
+  }
+  return true;
+}
+function pickMus(id){
+  player.pause();
+  if(id.startsWith('u')){
+    if(!loadSrc(id))id='vivaldi';
+    else{curMus=id;store.set('mus',id);previewUntil=performance.now()+3000;player.play().catch(()=>{});renderMus();return}
+  }
+  curMus=id;store.set('mus',id);songI=Math.max(0,SONGS.findIndex(s=>s.id===id));step=0;
   A();const s=SONGS[songI],sd=60/s.bpm/4,t0=ac.currentTime+.05;for(let i=0;i<8;i++)playStep(i,t0+i*sd);
+  renderMus();
+}
+function renderMus(){
+  const all=[...SONGS.map(s=>[s.id,s.name]),...myMus.map(m=>[m.id,m.name])];
+  $('#chMus').innerHTML=all.map(([v,l])=>`<button class="chip" data-v="${esc(v)}" aria-pressed="${v===curMus}">${esc(l)}</button>`).join('');
+  $('#musRows').innerHTML=myMus.length?myMus.map(m=>`<div class="r"><b>${esc(m.name)}</b><button class="btn" data-mplay="${esc(m.id)}">Prova</button><button class="btn" data-mdel="${esc(m.id)}">Togli</button></div>`).join(''):'<p style="margin-top:10px">Nessuna musica caricata.</p>';
+}
+renderMus();
+$('#chMus').addEventListener('click',e=>{const b=e.target.closest('.chip');if(b)pickMus(b.dataset.v)});
+$('#addMus').addEventListener('change',async e=>{
+  const f=e.target.files?.[0];if(!f)return;
+  const buf=await f.arrayBuffer(),m={id:'u'+Date.now(),name:f.name.replace(/\.[^.]+$/,'').slice(0,30)||'Musica',type:f.type,buf};
+  myMus.push(m);e.target.value='';
+  try{navigator.storage?.persist?.()}catch(_){}
+  if(dbOk)dbPut(m.id,{name:m.name,type:m.type,buf},'musiche').catch(()=>{$('#dbWarn').hidden=false});
+  pickMus(m.id);
+});
+$('#musRows').addEventListener('click',e=>{
+  const pl=e.target.closest('[data-mplay]'),dl=e.target.closest('[data-mdel]');
+  if(pl)pickMus(pl.dataset.mplay);
+  if(dl){
+    const id=dl.dataset.mdel,i=myMus.findIndex(m=>m.id===id);if(i<0)return;
+    myMus.splice(i,1);if(dbOk)dbPut(id,null,'musiche').catch(()=>{});
+    if(curMus===id)pickMus('vivaldi');else renderMus();
+  }
 });
 chips($('#chCol'),[['grigio','Grigio lavagnetta'],['arcobaleno','Arcobaleno']],()=>colMode,v=>{colMode=v;store.set('col',v)});
 
