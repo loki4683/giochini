@@ -1,5 +1,5 @@
 // Giochini: funziona offline. Cambia VERSION a ogni aggiornamento.
-const VERSION = 'giochini-v3';
+const VERSION = 'giochini-v4';
 const FILES = ['./', './index.html', './manifest.webmanifest', './icon-192.png', './icon-512.png', './icon-maskable.png'];
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(VERSION).then(c => c.addAll(FILES)).then(() => self.skipWaiting()));
